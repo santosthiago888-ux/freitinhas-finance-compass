@@ -28,3 +28,10 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Arquitetura do Freitas
+
+- Financial answers are computed by `src/lib/finance/respond.ts` from a `FinanceData` object, never by UI code or free-form generation, so no number can be invented.
+- Any word in a request that is neither known filler nor found in the data yields an explained limitation, so a filter is never silently ignored.
+- Data keeps Plaid's sign convention (positive = outflow); only the UI flips it for display, so Stage 2 can plug in real data unchanged.
+- Plaid keys and access tokens stay server-side; the browser receives only `FinanceData`, because tokens grant access to bank data.
