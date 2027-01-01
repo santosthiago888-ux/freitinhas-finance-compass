@@ -77,6 +77,31 @@ describe("Freitinhas", () => {
     expect(words("Quanto recebi de salário em novembro?")).toContain("US$ 3.200,00");
   });
 
+  it("última e maior, no singular, trazem um só item", () => {
+    for (const q of [
+      "Qual foi minha última transação?",
+      "Minha última compra",
+      "Meu maior gasto",
+    ]) {
+      const lists = ask(q).blocks.filter((block) => block.type === "transactions");
+      expect(
+        lists.flatMap((block) => block.items),
+        q,
+      ).toHaveLength(1);
+    }
+  });
+
+  it("fatura considera só o cartão", () => {
+    expect(words("Qual o valor da fatura?")).toContain("é de US$ 1.245,60");
+  });
+
+  it("pagamentos e transferências enviadas contam uma vez e não são consumo", () => {
+    expect(words("Quanto paguei no cartão em dezembro?")).toContain("pagou US$ 580,00");
+    expect(words("Quanto transferi em dezembro?")).toContain("transferiu US$ 350,00");
+    expect(words("Quanto transferi para Ana?")).toContain("transferiu US$ 50,00");
+    expect(words("Quanto paguei de aluguel?")).toContain("foi de US$ 1.200,00");
+  });
+
   it("os saldos disponíveis batem com as transações pendentes", () => {
     for (const id of ["checking", "card"]) {
       const account = demoData.accounts.find((a) => a.id === id)!;

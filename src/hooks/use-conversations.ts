@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { demoData } from "@/lib/finance/demo-data";
 import { respond, type Reply } from "@/lib/finance/respond";
 
@@ -37,13 +37,27 @@ export function useConversations() {
   const [state, setState] = useState<Stored>(EMPTY);
   const [ready, setReady] = useState(false);
 
+  const fromOtherTab = useRef(false);
+
   useEffect(() => {
     setState(read());
     setReady(true);
+    // Sem isto, duas abas abertas apagariam as conversas uma da outra.
+    const sync = (event: StorageEvent) => {
+      if (event.key !== KEY) return;
+      fromOtherTab.current = true;
+      setState((current) => ({ ...current, conversations: read().conversations }));
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
   }, []);
 
   useEffect(() => {
     if (!ready) return;
+    if (fromOtherTab.current) {
+      fromOtherTab.current = false;
+      return;
+    }
     try {
       localStorage.setItem(KEY, JSON.stringify(state));
     } catch {

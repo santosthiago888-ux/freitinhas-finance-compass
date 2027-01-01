@@ -25,6 +25,12 @@ export interface Query {
   accountIds?: string[];
   /** Palavras procuradas no nome da transação. */
   terms?: string[];
+  /** As mesmas palavras como a pessoa escreveu, com acentos. */
+  termLabels?: string[];
+  /** Só saídas de dinheiro. */
+  outflow?: boolean;
+  /** Só compras: sem transferências, pagamentos de dívida ou reembolsos. */
+  purchases?: boolean;
   pendingOnly?: boolean;
   largest?: boolean;
   limit?: number;
@@ -126,7 +132,8 @@ eu me meu meus minha minhas mim voce foi foram sao esta estao ser tem tenho tinh
 resumir resuma resumo resume quero queria gostaria saber entender explicar explique dizer diga fala fale favor porfavor pode poderia agora atual atuais ja mais total totais tudo todo todos toda todas
 valor valores ultimo ultimos ultima ultimas recente recentes feitas feita fiz tive gasto gastos gastei gastamos gastando gastar despesa despesas consumo consumi comprei receber recebi recebido recebidos recebimentos entrada entradas renda ganhei ganho ganhos
 movimentacao movimentacoes visao geral panorama transacao transacoes extrato compra compras lancamento lancamentos saldo saldos dinheiro disponivel disponiveis patrimonio conta contas divida dividas devo devendo fatura pagar limite limites credito
-comparar compare comparacao comparativo comparando diferenca entre versus vs categoria categorias freitinhas oi ola dolar dolares usd reais real brl converter converta conversao cotacao cambio taxa usando financas bancarias bancaria banco hoje mesmo so somente apenas pendente pendentes maior maiores aqui isso ate`
+comparar compare comparacao comparativo comparando diferenca entre versus vs categoria categorias freitinhas oi ola dolar dolares usd reais real brl converter converta conversao cotacao cambio taxa usando financas bancarias bancaria banco hoje mesmo so somente apenas pendente pendentes maior maiores aqui isso ate
+paguei pagamos pagamento pagamentos transferi transferimos saida saidas falta faltam`
     .split(/\s+/)
     .filter(Boolean),
 );
@@ -249,13 +256,19 @@ export function parse(text: string, referenceDate: string, previous?: Query): Pa
     return { kind: "range" };
 
   const count = take(/\b(?:ultim[ao]s|maiores) (\d{1,2})\b|\b(\d{1,2}) (?=ultim|maior|transac)/);
-  const limit = Number(count?.[1] ?? count?.[2] ?? 0) || undefined;
+  const single = has(
+    /\b(ultim[ao]|maior) (transacao|movimentacao|compra|gasto|despesa|lancamento|transferencia|pagamento|saida)\b/,
+  );
+  const limit = Number(count?.[1] ?? count?.[2] ?? 0) || (single ? 1 : undefined);
 
   // "contas da casa" é categoria; não pode virar o pedido de listar contas.
-  const category = CATEGORIES.find(([re]) => take(re))?.[1];
+  let category = CATEGORIES.find(([re]) => take(re))?.[1];
   let intent = INTENTS.find(([re]) => re.test(original))?.[1];
   if (intent === "accounts" && category) intent = undefined;
-  const accountIds = ACCOUNTS.filter(([re]) => take(re)).map(([, id]) => id);
+  const transferToSavings = has(/\bpara (a |minha )?(conta )?poupanca\b/);
+  let accountIds = ACCOUNTS.filter(([re]) => take(re)).map(([, id]) => id);
+  // Fatura é sempre do cartão; sem isso, o empréstimo entraria no valor.
+  if (has(/\bfatura\b/) && !accountIds.length) accountIds = ["card"];
   const pendingOnly = has(/\bpendentes?\b/);
 
   const wantsCompare = has(/\b(compar\w*|diferenca|versus|vs)\b/);
@@ -266,9 +279,49 @@ export function parse(text: string, referenceDate: string, previous?: Query): Pa
   } else if (has(/\bentre\b/)) return { kind: "range" };
 
   const terms = rest.split(" ").filter((word) => word && !FILLER.has(word));
+  const termLabels = terms.map(
+    (term) => text.split(/[^\p{L}\p{N}]+/u).find((word) => normalize(word) === term) ?? term,
+  );
+  let outflow = false;
+  const onlyDebtAccounts = accountIds.every((id) => id === "card" || id === "loan");
+  if (has(/\btransferi(mos)?\b/)) {
+    intent = "transactions";
+    category = "TRANSFER";
+    outflow = true;
+    if (transferToSavings) {
+      accountIds = accountIds.filter((id) => id !== "savings");
+      terms.push("poupanca");
+      termLabels.push("poupança");
+    }
+  } else if (
+    !category &&
+    !terms.length &&
+    onlyDebtAccounts &&
+    (has(/\bpagamentos?\b/) ||
+      (has(/\b(paguei|pagamos)\b/) && (accountIds.length || has(/\bdividas?\b/))))
+  ) {
+    // O pagamento sai da conta corrente; cartão ou empréstimo aparece no nome da transação.
+    intent = "transactions";
+    category = "DEBT_PAYMENT";
+    outflow = true;
+    if (accountIds.length === 1) {
+      const card = accountIds[0] === "card";
+      terms.push(card ? "cartao" : "emprestimo");
+      termLabels.push(card ? "cartão" : "empréstimo");
+    }
+    accountIds = [];
+  } else if (has(/\b(paguei|pagamos)\b/)) intent = "spending";
+  else if (!intent && has(/\bsaidas?\b/)) intent = "transactions";
+  if (intent === "transactions" && has(/\bsaidas?\b/)) outflow = true;
+  if (has(/\bultim[ao]s? (\d+ )?(gastos?|despesas?)\b/)) intent = "transactions";
+  const purchases =
+    intent === "transactions" && !outflow && has(/\b(compras?|gastos?|despesas?)\b/);
+
   // Estes termos definem a consulta e também filtram pelo nome da transação.
-  if (intent === "income" && has(/\bsalario\b/) && !terms.includes("salario"))
+  if (intent === "income" && has(/\bsalario\b/) && !terms.includes("salario")) {
     terms.push("salario");
+    termLabels.push("salário");
+  }
   if (intent === "transactions" && has(/\btransferencias?\b/)) {
     const index = terms.findIndex((term) => term.startsWith("transferencia"));
     if (index >= 0) terms[index] = "transferencia";
@@ -283,7 +336,9 @@ export function parse(text: string, referenceDate: string, previous?: Query): Pa
     ...(months.length && { months }),
     ...(category && { category }),
     ...(accountIds.length && { accountIds }),
-    ...(terms.length && { terms }),
+    ...(terms.length && { terms, termLabels }),
+    ...(outflow && { outflow }),
+    ...(purchases && { purchases }),
     ...(pendingOnly && { pendingOnly }),
     ...(has(/\bmaior(es)?\b/) && { largest: true }),
     ...(limit && { limit }),
@@ -297,6 +352,7 @@ export function parse(text: string, referenceDate: string, previous?: Query): Pa
     if (category || terms.length) {
       delete base.category;
       delete base.terms;
+      delete base.termLabels;
     }
     if (period || months.length) delete base.months;
     if (base.intent === "compare" && period) base.intent = "spending";

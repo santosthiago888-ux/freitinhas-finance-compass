@@ -100,7 +100,7 @@ export function ChatApp() {
             </SheetTrigger>
             <SheetContent
               side="left"
-              className="flex w-[85%] flex-col gap-0 border-0 bg-sidebar p-0 text-sidebar-foreground"
+              className="flex w-[85%] flex-col gap-0 border-0 bg-sidebar p-0 text-sidebar-foreground [&>button]:top-3 [&>button]:right-3 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center"
             >
               <SheetTitle className="sr-only">Conversas</SheetTitle>
               <SheetDescription className="sr-only">

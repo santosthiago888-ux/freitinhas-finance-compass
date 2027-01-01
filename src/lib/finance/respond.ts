@@ -54,6 +54,8 @@ const inPeriod = (tx: Transaction, period: Period) =>
 
 function matchesTerm(tx: Transaction, term: string) {
   const name = normalize(tx.name ?? "");
+  // "restaurantes" também encontra "Restaurante".
+  if (term.length > 4 && term.endsWith("s") && name.includes(term.slice(0, -1))) return true;
   return term.length >= 4 ? name.includes(term) : name.split(" ").includes(term);
 }
 
@@ -156,9 +158,10 @@ function answer(query: Query, data: FinanceData, coverage: string): Reply {
     : data.accounts;
   const isAccountQuery = ["accounts", "balances", "debts", "limits"].includes(intent);
 
-  const unknownTerm = query.terms?.find(
+  const unknownIndex = (query.terms ?? []).findIndex(
     (term) => isAccountQuery || !data.transactions.some((tx) => matchesTerm(tx, term)),
   );
+  const unknownTerm = query.termLabels?.[unknownIndex] ?? query.terms?.[unknownIndex];
   if (unknownTerm)
     return limitation(
       isAccountQuery
@@ -194,13 +197,15 @@ function answer(query: Query, data: FinanceData, coverage: string): Reply {
         (!query.accountIds || query.accountIds.includes(tx.accountId)) &&
         (!query.category || tx.category === query.category) &&
         (query.terms ?? []).every((term) => matchesTerm(tx, term)) &&
-        (!query.pendingOnly || tx.pending),
+        (!query.pendingOnly || tx.pending) &&
+        (!query.outflow || tx.amount > 0) &&
+        (!query.purchases || (isConsumption(tx) && tx.amount > 0)),
     )
     .sort((a, b) => b.date.localeCompare(a.date));
 
   const scope = [
     query.category && `em ${categoryLabel(query.category).toLowerCase()}`,
-    query.terms && `com “${query.terms.join(" ")}”`,
+    query.terms && `com “${(query.termLabels ?? query.terms).join(" ")}”`,
     query.accountIds && `em ${accounts.map((a) => a.name).join(" e ")}`,
   ]
     .filter(Boolean)
@@ -234,13 +239,14 @@ function answer(query: Query, data: FinanceData, coverage: string): Reply {
         "Comparar novembro e dezembro",
       ]);
     const difference = sum([second.value, -first.value]);
+    const together = ` Somando os dois meses, são ${money(sum([first.value, second.value]))}.`;
     return {
       query,
       blocks: [
         text(
           difference === 0
-            ? `Seu consumo confirmado${scoped} foi igual nos dois meses.`
-            : `Seu consumo confirmado${scoped} foi ${money(Math.abs(difference))} ${difference > 0 ? "maior" : "menor"} em ${second.label} do que em ${first.label}.`,
+            ? `Seu consumo confirmado${scoped} foi igual nos dois meses.${together}`
+            : `Seu consumo confirmado${scoped} foi ${money(Math.abs(difference))} ${difference > 0 ? "maior" : "menor"} em ${second.label} do que em ${first.label}.${together}`,
         ),
         { type: "figures", title: "Consumo confirmado", rows },
         note(CONSUMPTION_NOTE),
@@ -272,15 +278,33 @@ function answer(query: Query, data: FinanceData, coverage: string): Reply {
       0,
       query.limit ?? (query.period || scope || query.pendingOnly ? 50 : 10),
     );
+    const noun = query.purchases
+      ? plural(shown.length, "compra ou gasto", "compras e gastos")
+      : query.outflow
+        ? plural(shown.length, "saída", "saídas")
+        : plural(shown.length, "transação", "transações");
+    const order = query.largest
+      ? shown.length > 1
+        ? ", do maior para o menor valor"
+        : " de maior valor"
+      : shown.length > 1
+        ? ", da mais recente para a mais antiga"
+        : query.limit
+          ? " mais recente"
+          : "";
+    const when = query.period ? `em ${query.period.label}` : `de ${coverage}`;
+    const moved =
+      query.outflow && (query.category === "TRANSFER" || query.category === "DEBT_PAYMENT");
+    const target = query.terms ? ` com “${(query.termLabels ?? query.terms).join(" ")}”` : "";
     const pendingCount = shown.filter((tx) => tx.pending).length;
     return {
       query,
       blocks: [
         text(
-          `Aqui ${shown.length === 1 ? "está" : "estão"} ${plural(shown.length, "transação", "transações")}${query.largest ? " de maior valor" : ""}${scoped}${query.period ? ` em ${query.period.label}` : ", da mais recente para a mais antiga"}.${pendingCount ? " As pendentes ainda podem mudar ou ser canceladas." : ""}`,
+          `${moved && !query.limit ? `Você ${query.category === "TRANSFER" ? "transferiu" : "pagou"} ${money(amounts(pool.filter((tx) => !tx.pending)))}${query.category === "DEBT_PAYMENT" ? " em dívidas" : ""}${target} ${when}. Isso não conta como consumo.` : `${shown.length === 1 && query.limit ? "Esta é" : `Aqui ${shown.length === 1 ? "está" : "estão"}`} ${shown.length === 1 && query.limit ? (query.purchases ? "sua compra ou gasto" : query.outflow ? "sua saída" : "sua transação") : noun}${shown.length === 1 ? order : ""}${scoped}${query.period ? ` ${when}` : ""}${shown.length > 1 ? order : ""}.`}${pendingCount ? " As pendentes ainda podem mudar ou ser canceladas." : ""}`,
         ),
         ...lists(shown, data, false),
-        ...(pool.length > shown.length
+        ...(pool.length > shown.length && !query.limit
           ? [
               note(
                 `Mostrando ${shown.length} de ${pool.length} transações. Peça um mês para ver mais.`,
@@ -424,7 +448,9 @@ function answer(query: Query, data: FinanceData, coverage: string): Reply {
     return {
       query,
       blocks: [
-        text(`Estes são seus maiores gastos${scoped} em ${period.label}.`),
+        text(
+          `${purchases.length === 1 ? "Este é seu maior gasto" : "Estes são seus maiores gastos"}${scoped} em ${period.label}.`,
+        ),
         ...lists(purchases, data, false),
         note(CONSUMPTION_NOTE),
         ...coverageNote,
@@ -450,7 +476,15 @@ function answer(query: Query, data: FinanceData, coverage: string): Reply {
     query,
     blocks: [
       headline,
-      { type: "figures", title: "Consumo confirmado por categoria", rows: byCategory },
+      ...(byCategory.length
+        ? [
+            {
+              type: "figures" as const,
+              title: "Consumo confirmado por categoria",
+              rows: byCategory,
+            },
+          ]
+        : lists(spentPending, data, true)),
       note(CONSUMPTION_NOTE),
       ...coverageNote,
     ],
